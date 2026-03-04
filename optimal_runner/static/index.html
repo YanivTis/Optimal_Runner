@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1a1a2e">
+<title>Optimal Runner</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a1a2e; color: #eee; }
+  #map { width: 100%; height: 60vh; z-index: 1; }
+  .panel { padding: 16px; max-width: 600px; margin: 0 auto; }
+  h1 { font-size: 1.4em; margin-bottom: 8px; text-align: center; }
+  .subtitle { text-align: center; color: #888; font-size: 0.85em; margin-bottom: 16px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .controls label { font-size: 0.85em; color: #aaa; display: flex; flex-direction: column; flex: 1; min-width: 120px; }
+  .controls select, .controls input {
+    padding: 10px; border-radius: 8px; border: 1px solid #333;
+    background: #16213e; color: #eee; font-size: 1em; margin-top: 4px;
+  }
+  #go-btn {
+    width: 100%; padding: 14px; border: none; border-radius: 10px;
+    background: linear-gradient(135deg, #e94560, #0f3460); color: #fff;
+    font-size: 1.1em; font-weight: 600; cursor: pointer; transition: opacity 0.2s;
+  }
+  #go-btn:disabled { opacity: 0.5; cursor: wait; }
+  #go-btn:hover:not(:disabled) { opacity: 0.9; }
+  .result { margin-top: 12px; padding: 12px; background: #16213e; border-radius: 10px; text-align: center; }
+  .result .big { font-size: 1.8em; font-weight: 700; color: #e94560; }
+  .result .detail { font-size: 0.85em; color: #888; margin-top: 4px; }
+  .status { text-align: center; color: #888; font-size: 0.8em; margin-top: 8px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <h1>Optimal Runner</h1>
+  <p class="subtitle">Least-interrupted running routes</p>
+
+  <div class="controls">
+    <label>Distance
+      <input type="number" id="dist" value="5" min="0.5" max="50" step="0.5">
+    </label>
+    <label>Unit
+      <select id="unit">
+        <option value="km">km</option>
+        <option value="mi">miles</option>
+      </select>
+    </label>
+    <label>Mode
+      <select id="mode">
+        <option value="loop">Loop</option>
+        <option value="out_and_back">Out &amp; Back</option>
+      </select>
+    </label>
+  </div>
+
+  <button id="go-btn">Find My Route</button>
+  <div id="result" class="result" style="display:none"></div>
+  <p id="status" class="status">Tap the map or allow location access to set your start point.</p>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function() {
+  // --- Map setup ---
+  const map = L.map('map').setView([37.78, -122.42], 14);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+
+  let startMarker = null;
+  let routeLine = null;
+  let startLatLng = null;
+
+  // --- Geolocation ---
+  if (navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition(pos => {
+      const ll = [pos.coords.latitude, pos.coords.longitude];
+      map.setView(ll, 15);
+      setStart(ll);
+    });
+  }
+
+  // --- Click to set start ---
+  map.on('click', e => setStart([e.latlng.lat, e.latlng.lng]));
+
+  function setStart(ll) {
+    startLatLng = ll;
+    if (startMarker) map.removeLayer(startMarker);
+    startMarker = L.circleMarker(ll, {radius: 10, color: '#e94560', fillColor: '#e94560', fillOpacity: 0.8}).addTo(map);
+    document.getElementById('status').textContent = `Start: ${ll[0].toFixed(5)}, ${ll[1].toFixed(5)}`;
+  }
+
+  // --- Route request ---
+  document.getElementById('go-btn').addEventListener('click', async () => {
+    if (!startLatLng) { alert('Set a start point first!'); return; }
+    const btn = document.getElementById('go-btn');
+    const resultDiv = document.getElementById('result');
+    btn.disabled = true;
+    btn.textContent = 'Planning route...';
+    resultDiv.style.display = 'none';
+
+    let dist = parseFloat(document.getElementById('dist').value);
+    const unit = document.getElementById('unit').value;
+    if (unit === 'mi') dist *= 1.60934;
+
+    const mode = document.getElementById('mode').value;
+    const url = `/api/route?lat=${startLatLng[0]}&lon=${startLatLng[1]}&distance_km=${dist}&mode=${mode}`;
+
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) { const e = await resp.json(); throw new Error(e.detail || resp.statusText); }
+      const data = await resp.json();
+      showRoute(data);
+    } catch (err) {
+      alert('Route failed: ' + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Find My Route';
+    }
+  });
+
+  function showRoute(data) {
+    if (routeLine) map.removeLayer(routeLine);
+    const latlngs = data.coordinates.map(c => [c[0], c[1]]);
+    routeLine = L.polyline(latlngs, {color: '#e94560', weight: 5, opacity: 0.85}).addTo(map);
+    map.fitBounds(routeLine.getBounds(), {padding: [30, 30]});
+
+    const resultDiv = document.getElementById('result');
+    resultDiv.style.display = 'block';
+    resultDiv.innerHTML = `
+      <div class="big">${data.distance_mi} mi / ${data.distance_km} km</div>
+      <div class="detail">${data.mode.replace('_', ' ')} &middot; ${data.num_waypoints} waypoints</div>
+    `;
+  }
+})();
+</script>
+</body>
+</html>
