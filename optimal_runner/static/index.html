@@ -10,15 +10,15 @@
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #1a1a2e; color: #eee; }
-  #map { width: 100%; height: 60vh; z-index: 1; }
+  #map { width: 100%; height: 55vh; z-index: 1; }
   .panel { padding: 16px; max-width: 600px; margin: 0 auto; }
-  h1 { font-size: 1.4em; margin-bottom: 8px; text-align: center; }
-  .subtitle { text-align: center; color: #888; font-size: 0.85em; margin-bottom: 16px; }
-  .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
-  .controls label { font-size: 0.85em; color: #aaa; display: flex; flex-direction: column; flex: 1; min-width: 120px; }
+  h1 { font-size: 1.4em; margin-bottom: 4px; text-align: center; }
+  .subtitle { text-align: center; color: #888; font-size: 0.85em; margin-bottom: 14px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .controls label { font-size: 0.8em; color: #aaa; display: flex; flex-direction: column; flex: 1; min-width: 90px; }
   .controls select, .controls input {
-    padding: 10px; border-radius: 8px; border: 1px solid #333;
-    background: #16213e; color: #eee; font-size: 1em; margin-top: 4px;
+    padding: 9px; border-radius: 8px; border: 1px solid #333;
+    background: #16213e; color: #eee; font-size: 1em; margin-top: 3px;
   }
   #go-btn {
     width: 100%; padding: 14px; border: none; border-radius: 10px;
@@ -30,6 +30,18 @@
   .result { margin-top: 12px; padding: 12px; background: #16213e; border-radius: 10px; text-align: center; }
   .result .big { font-size: 1.8em; font-weight: 700; color: #e94560; }
   .result .detail { font-size: 0.85em; color: #888; margin-top: 4px; }
+  .traffic-info { margin-top: 10px; padding: 10px; background: #0f3460; border-radius: 8px; text-align: left; font-size: 0.85em; }
+  .traffic-info .label { color: #888; font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.5px; }
+  .traffic-info .row { display: flex; justify-content: space-between; margin: 4px 0; }
+  .traffic-info .val { color: #e94560; font-weight: 600; }
+  .traffic-info .best-times { margin-top: 8px; }
+  .traffic-info .best-times .time-chip {
+    display: inline-block; padding: 4px 10px; margin: 2px 4px; border-radius: 12px;
+    background: #1a1a2e; font-size: 0.85em;
+  }
+  .traffic-info .best-times .time-chip:first-child { background: #e94560; color: #fff; font-weight: 600; }
+  .intensity-bar { height: 6px; border-radius: 3px; margin-top: 3px; background: #1a1a2e; overflow: hidden; }
+  .intensity-bar .fill { height: 100%; border-radius: 3px; transition: width 0.3s; }
   .status { text-align: center; color: #888; font-size: 0.8em; margin-top: 8px; }
 </style>
 </head>
@@ -37,7 +49,7 @@
 <div id="map"></div>
 <div class="panel">
   <h1>Optimal Runner</h1>
-  <p class="subtitle">Least-interrupted running routes</p>
+  <p class="subtitle">Traffic-aware running routes</p>
 
   <div class="controls">
     <label>Distance
@@ -55,28 +67,59 @@
         <option value="out_and_back">Out &amp; Back</option>
       </select>
     </label>
+    <label>Depart at
+      <select id="departure">
+        <option value="">Auto (now)</option>
+        <option value="5">5:00 AM</option>
+        <option value="6">6:00 AM</option>
+        <option value="7">7:00 AM</option>
+        <option value="8">8:00 AM</option>
+        <option value="9">9:00 AM</option>
+        <option value="10">10:00 AM</option>
+        <option value="11">11:00 AM</option>
+        <option value="12">12:00 PM</option>
+        <option value="16">4:00 PM</option>
+        <option value="17">5:00 PM</option>
+        <option value="18">6:00 PM</option>
+        <option value="19">7:00 PM</option>
+        <option value="20">8:00 PM</option>
+      </select>
+    </label>
   </div>
+
+  <label style="font-size:0.8em;color:#aaa;display:flex;align-items:center;gap:6px;margin-bottom:10px;">
+    <input type="checkbox" id="weekend"> Weekend traffic pattern
+  </label>
 
   <button id="go-btn">Find My Route</button>
   <div id="result" class="result" style="display:none"></div>
+  <div id="traffic-info" class="traffic-info" style="display:none"></div>
   <p id="status" class="status">Tap the map or allow location access to set your start point.</p>
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 (function() {
-  // --- Map setup ---
   const map = L.map('map').setView([37.78, -122.42], 14);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '&copy; OpenStreetMap contributors'
+    maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'
   }).addTo(map);
 
-  let startMarker = null;
-  let routeLine = null;
-  let startLatLng = null;
+  let startMarker = null, routeLine = null, peakMarker = null, startLatLng = null;
 
-  // --- Geolocation ---
+  // Auto-select current hour for departure
+  const now = new Date();
+  const currentHour = now.getHours();
+  const depSelect = document.getElementById('departure');
+  for (let opt of depSelect.options) {
+    if (opt.value === String(currentHour)) { opt.selected = true; break; }
+  }
+  // Auto-detect weekend
+  const dayOfWeek = now.getDay();
+  if (dayOfWeek === 0 || dayOfWeek === 6) {
+    document.getElementById('weekend').checked = true;
+  }
+
   if (navigator.geolocation) {
     navigator.geolocation.getCurrentPosition(pos => {
       const ll = [pos.coords.latitude, pos.coords.longitude];
@@ -85,7 +128,6 @@
     });
   }
 
-  // --- Click to set start ---
   map.on('click', e => setStart([e.latlng.lat, e.latlng.lng]));
 
   function setStart(ll) {
@@ -95,21 +137,39 @@
     document.getElementById('status').textContent = `Start: ${ll[0].toFixed(5)}, ${ll[1].toFixed(5)}`;
   }
 
-  // --- Route request ---
+  function intensityColor(val) {
+    if (val < 0.3) return '#2ecc71';
+    if (val < 0.6) return '#f39c12';
+    return '#e74c3c';
+  }
+
+  function formatHour(h) {
+    if (h === 0 || h === 24) return '12:00 AM';
+    if (h < 12) return h + ':00 AM';
+    if (h === 12) return '12:00 PM';
+    return (h - 12) + ':00 PM';
+  }
+
   document.getElementById('go-btn').addEventListener('click', async () => {
     if (!startLatLng) { alert('Set a start point first!'); return; }
     const btn = document.getElementById('go-btn');
     const resultDiv = document.getElementById('result');
+    const trafficDiv = document.getElementById('traffic-info');
     btn.disabled = true;
     btn.textContent = 'Planning route...';
     resultDiv.style.display = 'none';
+    trafficDiv.style.display = 'none';
+    if (peakMarker) { map.removeLayer(peakMarker); peakMarker = null; }
 
     let dist = parseFloat(document.getElementById('dist').value);
     const unit = document.getElementById('unit').value;
     if (unit === 'mi') dist *= 1.60934;
-
     const mode = document.getElementById('mode').value;
-    const url = `/api/route?lat=${startLatLng[0]}&lon=${startLatLng[1]}&distance_km=${dist}&mode=${mode}`;
+    const dep = document.getElementById('departure').value;
+    const isWeekend = document.getElementById('weekend').checked;
+
+    let url = `/api/route?lat=${startLatLng[0]}&lon=${startLatLng[1]}&distance_km=${dist}&mode=${mode}&is_weekend=${isWeekend}`;
+    if (dep !== '') url += `&departure_hour=${dep}`;
 
     try {
       const resp = await fetch(url);
@@ -136,6 +196,43 @@
       <div class="big">${data.distance_mi} mi / ${data.distance_km} km</div>
       <div class="detail">${data.mode.replace('_', ' ')} &middot; ${data.num_waypoints} waypoints</div>
     `;
+
+    const trafficDiv = document.getElementById('traffic-info');
+    if (data.traffic) {
+      const t = data.traffic;
+      const avgColor = intensityColor(t.avg_intensity);
+      const peakColor = intensityColor(t.peak_intensity);
+
+      let html = `
+        <div class="label">Traffic Analysis (departing ${t.departure})</div>
+        <div class="row"><span>Avg traffic intensity</span><span class="val" style="color:${avgColor}">${(t.avg_intensity * 100).toFixed(0)}%</span></div>
+        <div class="intensity-bar"><div class="fill" style="width:${t.avg_intensity * 100}%;background:${avgColor}"></div></div>
+        <div class="row" style="margin-top:6px"><span>Peak traffic intensity</span><span class="val" style="color:${peakColor}">${(t.peak_intensity * 100).toFixed(0)}%</span></div>
+        <div class="intensity-bar"><div class="fill" style="width:${t.peak_intensity * 100}%;background:${peakColor}"></div></div>
+        <div class="row" style="margin-top:6px"><span>Est. run time</span><span class="val">${t.est_time_minutes} min</span></div>
+      `;
+
+      if (t.best_departure_times && t.best_departure_times.length > 0) {
+        html += `<div class="best-times"><div class="label" style="margin-bottom:4px">Best departure times</div>`;
+        t.best_departure_times.forEach((bt, i) => {
+          const label = formatHour(bt.hour);
+          html += `<span class="time-chip">${label}</span>`;
+        });
+        html += `</div>`;
+      }
+
+      trafficDiv.innerHTML = html;
+      trafficDiv.style.display = 'block';
+
+      if (t.peak_location) {
+        if (peakMarker) map.removeLayer(peakMarker);
+        peakMarker = L.circleMarker(t.peak_location, {
+          radius: 8, color: '#e74c3c', fillColor: '#e74c3c', fillOpacity: 0.6, weight: 2
+        }).addTo(map).bindPopup('Peak traffic point');
+      }
+    } else {
+      trafficDiv.style.display = 'none';
+    }
   }
 })();
 </script>
